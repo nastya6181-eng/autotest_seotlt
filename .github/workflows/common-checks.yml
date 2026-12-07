@@ -1,12 +1,13 @@
-# Общие проверки сайтов. Один пайплайн, три этапа:
+# Общие проверки сайтов — только ручной запуск: сайты от изменений в репозитории
+# не меняются, обходить их на каждый PR или мерж бессмысленно. Код проверяет selftest.yml.
+# Один пайплайн, три этапа:
 #   infra  — самопроверка, зависимости, словари, список сайтов
 #   tests  — чанк на каждый сайт: обход сайта, затем тесты по одному шагу на проверку
-#   logs   — сборщик: логи и отчёты всех чанков, сводка, Checks, issues, история
+#   logs   — сборщик: логи и отчёты всех чанков, сводка, Checks, история
 name: Common checks
+run-name: "Common checks · ${{ inputs.site || 'all' }}"
 
 on:
-  schedule:
-    - cron: "0 4 * * 1-5"          # 07:00 МСК, пн–пт
   workflow_dispatch:
     inputs:
       site:
@@ -18,14 +19,6 @@ on:
       checks:
         description: "Только эти тесты: tech,seo,links,spelling,typography (пусто — все)"
         default: ""
-  push:
-    branches: [main]
-    paths:
-      - "common/**"
-      - "projects/**"
-      - "tests/**"
-      - "requirements.txt"
-      - ".github/workflows/common-checks.yml"
 
 permissions:
   contents: read
@@ -55,9 +48,9 @@ jobs:
     outputs:
       sites: ${{ steps.sites.outputs.sites }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -70,14 +63,14 @@ jobs:
 
       - name: Кэш словарей Hunspell
         id: dict
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
-          path: common/.cache/dict
+          path: checks/content/.cache/dict
           key: ${{ env.DICT_CACHE_KEY }}
 
       - name: Словари Hunspell
         if: steps.dict.outputs.cache-hit != 'true'
-        run: python -c "import sys; sys.path.insert(0, 'common'); from sitecheck.spelling import ensure_dicts; ensure_dicts('common/.cache/dict')"
+        run: python -c "import sys; sys.path.insert(0, '.'); from checks.content.spelling import ensure_dicts; ensure_dicts('checks/content/.cache/dict')"
 
       - name: Список сайтов
         id: sites
@@ -89,8 +82,8 @@ jobs:
           SITES: ${{ secrets.SITES }}
           SITE: ${{ inputs.site || 'all' }}
         run: |
-          python common/list_sites.py --mask
-          sites=$(python common/list_sites.py)
+          python checks/core/list_sites.py --mask
+          sites=$(python checks/core/list_sites.py)
           [ "$sites" != "[]" ] || { echo "::error::Нет сайтов: заведи секреты SITE_<КЛЮЧ>"; exit 1; }
           echo "$sites" | jq -r '"Сайтов: \(length) — " + (map(.key) | join(", "))'
           echo "sites=$sites" >> "$GITHUB_OUTPUT"
@@ -112,13 +105,13 @@ jobs:
       # Чанк получает только секрет своего сайта, по имени из матрицы
       SITES: ${{ matrix.site.secret && format('{0}={1}', matrix.site.key, secrets[matrix.site.secret]) || secrets.SITES }}
       SITE: ${{ matrix.site.url || matrix.site.key }}
-      MAX_PAGES: ${{ inputs.max_pages || (github.event_name == 'push' && '20') || '' }}
+      MAX_PAGES: ${{ inputs.max_pages }}
       CHECKS: ${{ inputs.checks }}
       OUT: reports/${{ matrix.site.key }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -126,48 +119,48 @@ jobs:
       - run: pip install -r requirements.txt
 
       - name: Спрятать адреса сайтов в логах
-        run: python common/list_sites.py --mask
+        run: python checks/core/list_sites.py --mask
 
       - name: Словари из кэша
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
-          path: common/.cache/dict
+          path: checks/content/.cache/dict
           key: ${{ env.DICT_CACHE_KEY }}
 
       - name: Обход сайта
         id: crawl
         run: |
           mkdir -p "$OUT/logs"
-          python common/run_checks.py --stage crawl 2>&1 | tee "$OUT/logs/crawl.log"
+          python checks/content/run_checks.py --stage crawl 2>&1 | tee "$OUT/logs/crawl.log"
 
       - name: "Тест: техника"
         if: always() && steps.crawl.outcome == 'success' && (env.CHECKS == '' || contains(env.CHECKS, 'tech'))
-        run: python common/run_checks.py --stage test --only tech 2>&1 | tee "$OUT/logs/tech.log"
+        run: python checks/content/run_checks.py --stage test --only tech 2>&1 | tee "$OUT/logs/tech.log"
 
       - name: "Тест: SEO"
         if: always() && steps.crawl.outcome == 'success' && (env.CHECKS == '' || contains(env.CHECKS, 'seo'))
-        run: python common/run_checks.py --stage test --only seo 2>&1 | tee "$OUT/logs/seo.log"
+        run: python checks/content/run_checks.py --stage test --only seo 2>&1 | tee "$OUT/logs/seo.log"
 
       - name: "Тест: ссылки"
         if: always() && steps.crawl.outcome == 'success' && (env.CHECKS == '' || contains(env.CHECKS, 'links'))
-        run: python common/run_checks.py --stage test --only links 2>&1 | tee "$OUT/logs/links.log"
+        run: python checks/content/run_checks.py --stage test --only links 2>&1 | tee "$OUT/logs/links.log"
 
       - name: "Тест: орфография"
         if: always() && steps.crawl.outcome == 'success' && (env.CHECKS == '' || contains(env.CHECKS, 'spelling'))
-        run: python common/run_checks.py --stage test --only spelling 2>&1 | tee "$OUT/logs/spelling.log"
+        run: python checks/content/run_checks.py --stage test --only spelling 2>&1 | tee "$OUT/logs/spelling.log"
 
       - name: "Тест: типографика"
         if: always() && steps.crawl.outcome == 'success' && (env.CHECKS == '' || contains(env.CHECKS, 'typography'))
-        run: python common/run_checks.py --stage test --only typography 2>&1 | tee "$OUT/logs/typography.log"
+        run: python checks/content/run_checks.py --stage test --only typography 2>&1 | tee "$OUT/logs/typography.log"
 
       - name: Отчёт по сайту
         if: always() && steps.crawl.outcome != 'skipped'
-        run: python common/run_checks.py --stage report 2>&1 | tee "$OUT/logs/report.log" || true
+        run: python checks/content/run_checks.py --stage report 2>&1 | tee "$OUT/logs/report.log" || true
 
       - name: Результаты чанка
         id: artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: report-${{ matrix.site.key }}
           path: ${{ env.OUT }}
@@ -181,7 +174,8 @@ jobs:
           {
             cat "$OUT/summary.md" 2>/dev/null || echo "### ❌ ${{ matrix.site.key }}: отчёта нет — см. шаги «Обход сайта» и «Тест: …»"
             echo
-            echo "Лог каждого теста — шаги «Тест: …» этого задания. Все замечания одним файлом: [findings.csv в артефакте report-${{ matrix.site.key }}](${ARTIFACT_URL})."
+            echo "Лог каждого теста — шаги «Тест: …» этого задания."
+            echo "Все замечания одним файлом: [findings.csv в артефакте report-${{ matrix.site.key }}](${ARTIFACT_URL})."
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ───────────────────────────── этап 3: сборщик логов ─────────────────────────────
@@ -192,11 +186,10 @@ jobs:
     permissions:
       contents: write     # история в ветку metrics
       checks: write       # результаты тестов во вкладку Checks
-      issues: write       # issue по сайту с ошибками
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -204,16 +197,19 @@ jobs:
         env:
           SECRETS_JSON: ${{ toJSON(secrets) }}
           SITES: ${{ secrets.SITES }}
-        run: python common/list_sites.py --mask
+        run: python checks/core/list_sites.py --mask
 
       - name: Забрать результаты всех чанков
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: report-*
           path: collected
 
+      - name: Один сайт — тоже в свою папку
+        run: python checks/core/collect.py collected
+
       - name: Логи и отчёты одним архивом
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: logs-all
           path: |
@@ -222,55 +218,18 @@ jobs:
           retention-days: 90
 
       - name: Общая сводка
-        run: python common/build_index.py collected >> "$GITHUB_STEP_SUMMARY"
+        run: python checks/core/build_index.py collected >> "$GITHUB_STEP_SUMMARY"
 
       - name: Результаты как тесты (вкладка Checks)
         if: hashFiles('collected/**/junit.xml') != ''
-        uses: mikepenz/action-junit-report@v5
+        uses: mikepenz/action-junit-report@v6
         with:
           report_paths: collected/**/junit.xml
           check_name: Общие проверки сайтов
           include_passed: true
           detailed_summary: true
 
-      - name: Issues по сайтам
-        if: github.event_name != 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh label create autotest --color B60205 --description "Падение автотестов" 2>/dev/null || true
-          for s in collected/report-*/summary.json; do
-            [ -f "$s" ] || continue
-            key=$(jq -r .project_key "$s"); name=$(jq -r .project "$s"); failed=$(jq -r .failed "$s")
-            gh label create "site:$key" --color 0E8A16 2>/dev/null || true
-            num=$(gh issue list --label autotest --label "site:$key" --state open --json number -q '.[0].number // empty')
-            { cat "$(dirname "$s")/summary.md"; echo; echo "Прогон: $RUN_URL"; } > body.md
-            if [ "$failed" = true ]; then
-              if [ -n "$num" ]; then gh issue comment "$num" --body-file body.md
-              else gh issue create --title "Автотесты: $name — есть ошибки" --label autotest --label "site:$key" --body-file body.md
-              fi
-            elif [ -n "$num" ]; then
-              gh issue close "$num" --comment "Ошибок больше нет. Прогон: $RUN_URL"
-            fi
-          done
-
       - name: История в ветку metrics
-        if: github.event_name != 'push'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          if git ls-remote --exit-code origin metrics >/dev/null; then
-            git fetch --depth=1 origin metrics && git worktree add m origin/metrics && git -C m checkout -B metrics
-          else
-            git worktree add --orphan -b metrics m
-          fi
-          mkdir -p m/history
-          for s in collected/report-*/summary.json; do
-            [ -f "$s" ] || continue
-            f="m/history/$(jq -r .project_key "$s").csv"
-            [ -f "$f" ] || echo "date,run,pages,pages_failed,urls,errors,warnings,info,failed,$(jq -r '.by_rule|keys_unsorted|join(",")' "$s")" > "$f"
-            jq -r --arg run "$GITHUB_RUN_ID" \
-              '[.started_at,$run,.pages,.pages_failed,(.urls_checked//0),(.findings_unique.error//0),(.findings_unique.warning//0),(.findings_unique.info//0),.failed] + [.by_rule[]] | @csv' \
-              "$s" >> "$f"
-          done
-          cd m && git add history && git commit -qm "metrics: run $GITHUB_RUN_ID" && git push -q origin metrics || echo "нечего записывать"
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash checks/core/save_history.sh collected content
